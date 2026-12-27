@@ -3,6 +3,7 @@ import path from 'node:path';
 import matter from 'gray-matter';
 import { remark } from 'remark';
 import html from 'remark-html';
+import { EXIT, visit } from 'unist-util-visit';
 
 export type PostSummary = {
   slug: string;
@@ -12,6 +13,8 @@ export type PostSummary = {
 
 export type PostDetail = PostSummary & {
   html: string;
+  image?: string;
+  summary?: string;
 };
 
 // Content files are located under src/content/posts after src-structure migration
@@ -95,18 +98,31 @@ export async function getPostBySlug(slug: string): Promise<PostDetail | null> {
   if (!match) return null;
   const raw = fs.readFileSync(match.fullPath, 'utf8');
   const { data, content } = matter(raw);
-  const processed = await remark().use(html).process(content);
-  let htmlStr = processed.toString();
+  const summary = typeof data.summary === 'string' ? data.summary : undefined;
+  const base = `https://da-in.github.io/posts/${slug}/`;
+  const absPrefix = `/posts/${match.pathSegment}/assets/`;
+  let image: string | undefined;
+  const processor = remark().use(html);
+  const tree = processor.parse(content);
+  visit(tree, 'image', (node) => {
+    const source = node.url.replace(/^\.\/assets\//, absPrefix);
+    if (!source || !URL.canParse(source, base)) return;
+    const url = new URL(source, base);
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      image = url.href;
+      return EXIT;
+    }
+  });
+  let htmlStr = processor.stringify(tree).toString();
   // Rewrite relative asset paths (./assets/...) to absolute public paths (/posts/{slug}/assets/...)
   // Because the page URL is /posts/{slug} (no trailing slash), browsers resolve ./assets relative to /posts/.
   // Ensuring absolute paths avoids 404 like /posts/assets/*.
-  const absPrefix = `/posts/${match.pathSegment}/assets/`;
   htmlStr = htmlStr
     .replace(/src=("|')\.\/assets\//g, (_m, q) => `src=${q}${absPrefix}`)
     .replace(/href=("|')\.\/assets\//g, (_m, q) => `href=${q}${absPrefix}`);
   const date = match.date || (data?.date as string) || '';
   const title = (data?.title as string) || slug.replace(/-/g, ' ');
-  return { slug, title, date, html: htmlStr };
+  return { slug, title, date, summary, image, html: htmlStr };
 }
 
 
